@@ -1,0 +1,422 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'ECS Services with Service Connect - Demo of inter-service communication'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+
+Resources:
+  # User Service
+  UserServiceTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${Environment}-user-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 256
+      Memory: 512
+      ExecutionRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-TaskExecution-Role'
+      TaskRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Task-Role'
+      ContainerDefinitions:
+        - Name: user-service
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/ecommerce-user-service:latest'
+          Environment:
+            - Name: ENVIRONMENT
+              Value: aws
+          PortMappings:
+            - ContainerPort: 8000
+              Name: user-service
+              AppProtocol: http
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref UserServiceLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  UserServiceLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${Environment}-user-service'
+      RetentionInDays: 7
+
+  UserService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: user-service
+      Cluster: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Cluster'
+      TaskDefinition: !Ref UserServiceTaskDefinition
+      DesiredCount: 2
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - Fn::ImportValue: !Sub '${Environment}-ECS-SG-ID'
+          Subnets:
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet1-ID'
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet2-ID'
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace:
+          Fn::ImportValue: !Sub '${Environment}-ServiceConnect-Namespace'
+        Services:
+          - PortName: user-service
+            DiscoveryName: user-service
+            ClientAliases:
+              - Port: 8000
+                DnsName: user-service
+      LoadBalancers:
+        - ContainerName: user-service
+          ContainerPort: 8000
+          TargetGroupArn: !Ref UserServiceTargetGroup
+
+  UserServiceTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${Environment}-user-service-tg'
+      Port: 8000
+      Protocol: HTTP
+      VpcId: 
+        Fn::ImportValue: !Sub '${Environment}-VPC-ID'
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+
+  UserServiceListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref UserServiceTargetGroup
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - '/api/users*'
+      ListenerArn: 
+        Fn::ImportValue: !Sub '${Environment}-ALB-Listener'
+      Priority: 100
+
+  # Product Service
+  ProductServiceTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${Environment}-product-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 256
+      Memory: 512
+      ExecutionRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-TaskExecution-Role'
+      TaskRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Task-Role'
+      ContainerDefinitions:
+        - Name: product-service
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/ecommerce-product-service:latest'
+          Environment:
+            - Name: ENVIRONMENT
+              Value: aws
+            - Name: S3_BUCKET_NAME
+              Value: 
+                Fn::ImportValue: !Sub '${Environment}-S3-Bucket'
+            - Name: CLOUDFRONT_DOMAIN
+              Value: 
+                Fn::ImportValue: !Sub '${Environment}-CloudFront-Domain'
+          PortMappings:
+            - ContainerPort: 8000
+              Name: product-service
+              AppProtocol: http
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ProductServiceLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  ProductServiceLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${Environment}-product-service'
+      RetentionInDays: 7
+
+  ProductService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: product-service
+      Cluster: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Cluster'
+      TaskDefinition: !Ref ProductServiceTaskDefinition
+      DesiredCount: 2
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - Fn::ImportValue: !Sub '${Environment}-ECS-SG-ID'
+          Subnets:
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet1-ID'
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet2-ID'
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace:
+          Fn::ImportValue: !Sub '${Environment}-ServiceConnect-Namespace'
+        Services:
+          - PortName: product-service
+            DiscoveryName: product-service
+            ClientAliases:
+              - Port: 8000
+                DnsName: product-service
+      LoadBalancers:
+        - ContainerName: product-service
+          ContainerPort: 8000
+          TargetGroupArn: !Ref ProductServiceTargetGroup
+
+  ProductServiceTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${Environment}-product-service-tg'
+      Port: 8000
+      Protocol: HTTP
+      VpcId: 
+        Fn::ImportValue: !Sub '${Environment}-VPC-ID'
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+
+  ProductServiceListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ProductServiceTargetGroup
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - '/api/products*'
+            - '/api/categories*'
+      ListenerArn: 
+        Fn::ImportValue: !Sub '${Environment}-ALB-Listener'
+      Priority: 200
+
+  # Order Service (demonstrates inter-service communication)
+  OrderServiceTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${Environment}-order-service'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 256
+      Memory: 512
+      ExecutionRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-TaskExecution-Role'
+      TaskRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Task-Role'
+      ContainerDefinitions:
+        - Name: order-service
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/ecommerce-order-service:latest'
+          Environment:
+            - Name: ENVIRONMENT
+              Value: aws
+            - Name: USER_SERVICE_URL
+              Value: http://user-service:8000
+            - Name: PRODUCT_SERVICE_URL
+              Value: http://product-service:8000
+          PortMappings:
+            - ContainerPort: 8000
+              Name: order-service
+              AppProtocol: http
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref OrderServiceLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  OrderServiceLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${Environment}-order-service'
+      RetentionInDays: 7
+
+  OrderService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: order-service
+      Cluster: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Cluster'
+      TaskDefinition: !Ref OrderServiceTaskDefinition
+      DesiredCount: 2
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - Fn::ImportValue: !Sub '${Environment}-ECS-SG-ID'
+          Subnets:
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet1-ID'
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet2-ID'
+      ServiceConnectConfiguration:
+        Enabled: true
+        Namespace:
+          Fn::ImportValue: !Sub '${Environment}-ServiceConnect-Namespace'
+        Services:
+          - PortName: order-service
+            DiscoveryName: order-service
+            ClientAliases:
+              - Port: 8000
+                DnsName: order-service
+      LoadBalancers:
+        - ContainerName: order-service
+          ContainerPort: 8000
+          TargetGroupArn: !Ref OrderServiceTargetGroup
+
+  OrderServiceTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${Environment}-order-service-tg'
+      Port: 8000
+      Protocol: HTTP
+      VpcId: 
+        Fn::ImportValue: !Sub '${Environment}-VPC-ID'
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+
+  OrderServiceListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref OrderServiceTargetGroup
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - '/api/orders*'
+      ListenerArn: 
+        Fn::ImportValue: !Sub '${Environment}-ALB-Listener'
+      Priority: 300
+
+  # Frontend Service
+  FrontendTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${Environment}-frontend'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: 256
+      Memory: 512
+      ExecutionRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-TaskExecution-Role'
+      TaskRoleArn: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Task-Role'
+      ContainerDefinitions:
+        - Name: frontend
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/ecommerce-frontend:latest'
+          PortMappings:
+            - ContainerPort: 80
+              Name: frontend
+              AppProtocol: http
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref FrontendLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  FrontendLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${Environment}-frontend'
+      RetentionInDays: 7
+
+  FrontendService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName: frontend
+      Cluster: 
+        Fn::ImportValue: !Sub '${Environment}-ECS-Cluster'
+      TaskDefinition: !Ref FrontendTaskDefinition
+      DesiredCount: 1
+      LaunchType: FARGATE
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          SecurityGroups:
+            - Fn::ImportValue: !Sub '${Environment}-ECS-SG-ID'
+          Subnets:
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet1-ID'
+            - Fn::ImportValue: !Sub '${Environment}-PrivateSubnet2-ID'
+      LoadBalancers:
+        - ContainerName: frontend
+          ContainerPort: 80
+          TargetGroupArn: !Ref FrontendTargetGroup
+      HealthCheckGracePeriodSeconds: 300
+
+  FrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${Environment}-frontend-tg'
+      Port: 80
+      Protocol: HTTP
+      VpcId: 
+        Fn::ImportValue: !Sub '${Environment}-VPC-ID'
+      TargetType: ip
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 5
+
+  FrontendListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref FrontendTargetGroup
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - '/'
+            - '/static/*'
+      ListenerArn: 
+        Fn::ImportValue: !Sub '${Environment}-ALB-Listener'
+      Priority: 50
+
+Outputs:
+  LoadBalancerDNS:
+    Description: DNS name of the load balancer
+    Value: 
+      Fn::ImportValue: !Sub '${Environment}-ALB-DNS'
+    Export:
+      Name: !Sub '${Environment}-ecommerce-alb-dns'
+
+  UserServiceName:
+    Description: User service name for Service Connect
+    Value: user-service
+    Export:
+      Name: !Sub '${Environment}-user-service-name'
+
+  ProductServiceName:
+    Description: Product service name for Service Connect
+    Value: product-service
+    Export:
+      Name: !Sub '${Environment}-product-service-name'
+
+  OrderServiceName:
+    Description: Order service name for Service Connect
+    Value: order-service
+    Export:
+      Name: !Sub '${Environment}-order-service-name'
